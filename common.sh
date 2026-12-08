@@ -1211,9 +1211,12 @@ bind=tcp://127.0.0.1:${api_port}
 [dns]
 bind=127.3.2.${idx}:53
 [logging]
-type=file
-file=${state_dir}/lokinet.log
-level=info
+# lokinet's own default: log to stdout, which systemd captures into the journal
+# (bounded/rotated by journald -- cap it in /etc/systemd/journald.conf.d). type=file
+# writes plaintext with NO rotation, so lokinet.log grows unbounded and fills the
+# disk. Keep print; do not use type=file. level=warn is the production relay level.
+type=print
+level=warn
 EOF
 
   echo -e "  Lokinet config written: ${conf_file}  (link ${link_port}/udp, api 127.0.0.1:${api_port}, dns 127.3.2.${idx}:53)"
@@ -1248,6 +1251,56 @@ WantedBy=multi-user.target
 EOF
 
   echo -e "  Lokinet template unit written: ${unit_file}"
+}
+
+# install_lokinet_logrotate : caps the lokinet relay logs. lokinet's [logging]
+# type=file has no built-in rotation, so each relay's lokinet.log grows without
+# bound (~2GB/relay, 33GB across a host, has been observed). copytruncate rotates
+# the file in place without signalling or restarting the relay, which keeps the
+# same open fd. Host-wide (glob), written once; safe to call repeatedly.
+install_lokinet_logrotate() {
+  [[ "${OS_TYPE}" == "Darwin" ]] && return 0
+
+  local rotate_file="/etc/logrotate.d/xeqm-lokinet"
+  ${_SUDO} tee "${rotate_file}" > /dev/null <<'EOF'
+# XEQM lokinet relay logs. lokinet (type=file) has no built-in rotation; without
+# this the per-relay lokinet.log grows unbounded. copytruncate rotates in place
+# without restarting the relay (it keeps writing to the same fd).
+/var/lib/xeqm-lokinet/*/lokinet.log {
+    daily
+    rotate 5
+    size 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
+EOF
+  echo -e "  Lokinet logrotate policy written: ${rotate_file}"
+}
+
+# install_journald_caps : bound the systemd journal and keep free-space headroom.
+# With lokinet on type=print, relay logs flow into journald; an uncapped journal
+# can still grow large, so set an explicit cap. Host-wide, written once, safe to
+# call repeatedly. (Applies to all node logging, not just lokinet.)
+install_journald_caps() {
+  [[ "${OS_TYPE}" == "Darwin" ]] && return 0
+
+  local jd_dir="/etc/systemd/journald.conf.d"
+  local jd_file="${jd_dir}/90-xeqm-node-limits.conf"
+  ${_SUDO} mkdir -p "${jd_dir}"
+  ${_SUDO} tee "${jd_file}" > /dev/null <<'EOF'
+# XEQM node journald caps. lokinet logs type=print -> journald, so bound the
+# journal and keep headroom for the DB, upgrades, and rollback. Scale to volume.
+[Journal]
+SystemMaxUse=1G
+SystemKeepFree=5G
+RuntimeMaxUse=256M
+MaxRetentionSec=14day
+EOF
+  ${_SUDO} systemctl restart systemd-journald 2>/dev/null || true
+  echo -e "  journald caps written: ${jd_file}"
 }
 
 # place_lokinet_bootstrap <snodeName> <bootstrap_src>
