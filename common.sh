@@ -1468,13 +1468,17 @@ download_release_binaries() {
 
   # Latest release may not have a macOS build (alphas sometimes skip it).
   # Fall back to scanning all releases for the most recent one with a matching asset.
+  # Skip prerelease tags (-rc/-qa/-pre): the full /releases list includes non-draft
+  # prereleases, and an unsoaked rc/qa/pre build must never be auto-selected here. The
+  # tag is in the asset's download path (/releases/download/<tag>/...), so filter on that.
   if [[ -z "${download_url}" && "${version}" = "auto" ]]; then
-    echo -e "  Latest release has no ${OS_TYPE}/${host_arch} binary — scanning older releases..." >&2
+    echo -e "  Latest release has no ${OS_TYPE}/${host_arch} binary — scanning older (non-prerelease) releases..." >&2
     local all_releases
     all_releases="$(wget --quiet -O - "https://api.github.com/repos/XEQMLabs/xeqm-core/releases" 2>/dev/null)" || true
     download_url="$(echo "${all_releases}" \
       | grep -o '"browser_download_url": "[^"]*"' \
       | grep -iv '\.sha256' \
+      | grep -ivE '/releases/download/[^/]*-(rc|qa|pre)' \
       | grep -iE "${os_pattern}" \
       | grep -iE "${arch_pattern}" \
       | head -1 | grep -o 'https://[^"]*')"
