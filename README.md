@@ -435,21 +435,25 @@ Two things the installer handles that are easy to get wrong by hand:
   back to `[0,0,0]` on the next restart.
 
 The `session-router` binary ships **separately** from the `xeqm-core` release bundle
-(it is built from the Session Router fork), so it is not downloaded by the installer's
-GitHub binary step. If `/opt/xeqm/bin/session-router` is absent when `--session-router`
-runs, the installer writes the config and unit, then prints the one command to finish
-once the arch-matched binary is staged:
+(it is built from the Session Router fork), so it is not part of the installer's core
+GitHub binary step. Instead, `--session-router` auto-fetches the arch-matched binary
+from the `XEQMLabs/session-router` release (latest non-prerelease `linux-amd64` /
+`linux-arm64`), whose tarball also bundles the signed bootstrap RC. The binary is
+installed to `/opt/xeqm/bin/session-router` and the bundled RC is seeded at
+`/var/lib/xeqm-session-router/bootstrap.signed` when none is already present. If that
+fetch cannot be reached, the installer still writes the config and unit, then prints
+the one command to finish once the arch-matched binary is staged by hand:
 
 ```bash
 sudo install -m0755 /path/to/session-router /opt/xeqm/bin/session-router
 sudo systemctl enable --now xeqm-session-router@<snode>
 ```
 
-The default bootstrap source is a convention URL
-(`https://bootstrap.xeqmlabs.com/session-router-bootstrap.signed`) that is **not yet
-published**; until it is, pass `--session-router-bootstrap <path|url>` with the signed
-RC list, or place it at `/var/lib/xeqm-session-router/bootstrap.signed` before starting
-the relay.
+A user-supplied `--session-router-bootstrap <path|url>` always wins over the bundled
+RC. The convention URL
+(`https://bootstrap.xeqmlabs.com/session-router-bootstrap.signed`) is **not yet
+published**, but it is no longer required for a fresh install now that the signed RC
+comes from the release tarball; pass `--session-router-bootstrap` only to override it.
 
 ### Lokinet relay sidecar (legacy, opt-in, Linux only)
 
