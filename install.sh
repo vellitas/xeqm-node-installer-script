@@ -1387,10 +1387,17 @@ install_session_router_sidecar_for_node() {
 
   sudo systemctl daemon-reload
 
+  # Fetch the arch-matched Session Router binary (and its bundled signed RC) from
+  # the XEQMLabs/session-router release when it is not already staged, so a fresh
+  # --session-router install completes in one command instead of a manual drop.
+  if ! sudo test -x "${_SR_BIN}"; then
+    download_session_router_binary || true
+  fi
+
   # The SR binary is built and published separately from the core release bundle
-  # (it is not in the xeqm-core release archive), so it may be absent on a fresh
-  # install. Don't enable a crash-looping unit: write everything, then either
-  # start it or tell the operator exactly how to finish once the binary is staged.
+  # (it is not in the xeqm-core release archive), so it may still be absent if the
+  # fetch above could not reach the release. Don't enable a crash-looping unit:
+  # write everything, then either start it or tell the operator how to finish.
   if ! sudo test -x "${_SR_BIN}"; then
     echo -e "  \033[0;33mSession Router binary not found at ${_SR_BIN}.\033[0m"
     echo -e "  \033[0;33m  Config + unit are written. Stage the arch-matched session-router binary\033[0m"
@@ -2110,8 +2117,11 @@ Options:
                                         lmq-local-control socket. Non-enforcing. Linux/systemd only.
                                         Relay port per node idx: 1190+idx/udp. Mutually exclusive
                                         with --lokinet. The session-router binary ships separately
-                                        from the core release; if absent at /opt/xeqm/bin, the config
-                                        and unit are written and the installer prints how to finish.
+                                        from the core release; the installer auto-fetches the
+                                        arch-matched binary (and its bundled signed RC) from the
+                                        XEQMLabs/session-router release. If that fetch cannot be
+                                        reached, the config and unit are still written and the
+                                        installer prints how to stage the binary by hand.
 
   --session-router-bootstrap [path|url] Source of the Session Router bootstrap RC, fetched or copied
                                         into ${_SR_BOOTSTRAP_FILE}
