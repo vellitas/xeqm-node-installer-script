@@ -1424,6 +1424,61 @@ place_session_router_bootstrap() {
   return 1
 }
 
+# download_session_router_binary : fetch the arch-matched Session Router release
+# from XEQMLabs/session-router (latest non-prerelease) and install the
+# bin/session-router binary to ${_SR_BIN}. The release tarball also bundles the
+# signed bootstrap RC (bootstrap.signed); it is seeded at ${_SR_BOOTSTRAP_FILE}
+# only when no RC is present yet, so a user-supplied --session-router-bootstrap
+# (placed earlier) still wins. Linux-only. Returns 0 only when the binary lands.
+download_session_router_binary() {
+  [[ "${OS_TYPE}" == "Darwin" ]] && return 1
+
+  local arch
+  case "$(uname -m)" in
+    x86_64|amd64)  arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *) echo -e "  \033[0;33mwarn: no Session Router release asset for arch $(uname -m); stage the binary manually.\033[0m"; return 1 ;;
+  esac
+
+  local api="https://api.github.com/repos/XEQMLabs/session-router/releases/latest"
+  local info url
+  info="$(wget --quiet -O - "${api}" 2>/dev/null || true)"
+  url="$(printf '%s' "${info}" | grep -o '"browser_download_url": "[^"]*"' | cut -d'"' -f4 | grep -iE "linux-${arch}-.*\.tar\.xz$" | head -1 || true)"
+  if [[ -z "${url}" ]]; then
+    echo -e "  \033[0;33mwarn: could not resolve a Session Router ${arch} release asset; stage the binary manually.\033[0m"
+    return 1
+  fi
+
+  local tmp; tmp="$(mktemp -d)"
+  echo -e "  Downloading Session Router: ${url##*/}"
+  if ! wget --quiet -O "${tmp}/sr.tar.xz" "${url}"; then
+    echo -e "  \033[0;33mwarn: Session Router download failed; stage the binary manually.\033[0m"; rm -rf "${tmp}"; return 1
+  fi
+  if ! tar -xJf "${tmp}/sr.tar.xz" -C "${tmp}" 2>/dev/null; then
+    echo -e "  \033[0;33mwarn: Session Router archive did not extract; stage the binary manually.\033[0m"; rm -rf "${tmp}"; return 1
+  fi
+
+  local srcbin srcrc
+  srcbin="$(find "${tmp}" -type f -name session-router -path '*/bin/*' | head -1 || true)"
+  srcrc="$(find "${tmp}" -type f -name 'bootstrap.signed' | head -1 || true)"
+  if [[ -z "${srcbin}" ]]; then
+    echo -e "  \033[0;33mwarn: session-router binary not found in the archive; stage it manually.\033[0m"; rm -rf "${tmp}"; return 1
+  fi
+
+  if ! ${_SUDO} install -o root -g root -m 0755 -D "${srcbin}" "${_SR_BIN}"; then
+    echo -e "  \033[0;33mwarn: could not install the Session Router binary to ${_SR_BIN}.\033[0m"; rm -rf "${tmp}"; return 1
+  fi
+  echo -e "  Session Router binary installed: ${_SR_BIN}"
+
+  if [[ -n "${srcrc}" ]] && ! ${_SUDO} test -s "${_SR_BOOTSTRAP_FILE}"; then
+    ${_SUDO} install -o xeqm -g xeqm -m 0644 -D "${srcrc}" "${_SR_BOOTSTRAP_FILE}" \
+      && echo -e "  Session Router bootstrap placed from release bundle: ${_SR_BOOTSTRAP_FILE}" || true
+  fi
+
+  rm -rf "${tmp}"
+  return 0
+}
+
 download_release_binaries() {
   local version="${config[install_version]}"
   local tmp_dir
