@@ -1542,6 +1542,103 @@ download_release_binaries() {
   echo "${bin_dir}"
 }
 
+# ---------------------------------------------------------------------------
+# download_oracle_binary : fetch the exiom-oracle sidecar binary from its
+# GitHub release, verify it against the release SHA256SUMS, extract it, and
+# echo the full path to the binary on stdout (diagnostics go to stderr).
+#
+# GitHub is the source of truth, exactly like download_release_binaries() is
+# for the node. The sidecar binary is NOT fetched from the dashboard: the
+# dashboard is a private fleet-management tool, not a distribution channel.
+#
+# Env overrides:
+#   EXIOM_ORACLE_REPO        release repo     (default: XEQMLabs/exiom-oracle)
+#   EXIOM_ORACLE_VERSION     tag to install   (default: latest)
+#   EXIOM_ORACLE_ASSET_URL   a specific .tar.gz asset URL to install instead of
+#                            resolving a release — for a staged test build.
+#                            Its SHA256SUMS is expected beside it.
+# ---------------------------------------------------------------------------
+download_oracle_binary() {
+  local repo="${EXIOM_ORACLE_REPO:-XEQMLabs/exiom-oracle}"
+  local version="${EXIOM_ORACLE_VERSION:-latest}"
+  local override="${EXIOM_ORACLE_ASSET_URL:-}"
+  local host_arch triple tmp_dir
+  host_arch="$(uname -m)"
+  case "${host_arch}" in
+    x86_64|amd64)  triple='x86_64-unknown-linux-musl' ;;
+    aarch64|arm64) triple='aarch64-unknown-linux-musl' ;;
+    *) echo -e "\033[0;31merror\033[0m: unsupported arch ${host_arch} (exiom-oracle ships x86_64 and aarch64 musl)." >&2; return 1 ;;
+  esac
+
+  tmp_dir="$(mktemp -d /tmp/exiom-oracle-bin-XXXXXX)"
+
+  local download_url sums_url
+  if [[ -n "${override}" ]]; then
+    # Staged test build (e.g. a QA asset URL) — bypass the release lookup.
+    download_url="${override}"
+    sums_url="${override%/*}/SHA256SUMS"
+    echo -e "\n\033[1mFetching exiom-oracle from override URL...\033[0m" >&2
+  else
+    local api_url="https://api.github.com/repos/${repo}/releases"
+    [[ "${version}" = "latest" ]] && api_url="${api_url}/latest" || api_url="${api_url}/tags/${version}"
+    echo -e "\n\033[1mFetching exiom-oracle release information from GitHub...\033[0m" >&2
+    local release_info asset_urls
+    release_info="$(wget --quiet -O - "${api_url}" 2>/dev/null)" || {
+      echo -e "\033[0;31merror\033[0m: could not fetch exiom-oracle release info from ${repo}." >&2
+      rm -rf "${tmp_dir}"; return 1
+    }
+    asset_urls="$(echo "${release_info}" | grep -o '"browser_download_url": "[^"]*"' | grep -o 'https://[^"]*')"
+    download_url="$(echo "${asset_urls}" | grep -iE "exiom-oracle-.*-${triple}\.tar\.gz$" | head -1)"
+    sums_url="$(echo "${asset_urls}" | grep -iE '/SHA256SUMS$' | head -1)"
+    if [[ -z "${download_url}" ]]; then
+      echo -e "\033[0;31merror\033[0m: no ${triple} asset in the ${repo} ${version} release." >&2
+      echo -e "  Available assets:" >&2
+      echo "${asset_urls}" | sed 's/^/    /' >&2
+      rm -rf "${tmp_dir}"; return 1
+    fi
+  fi
+
+  echo -e "  Downloading: ${download_url##*/}" >&2
+  wget --quiet -O "${tmp_dir}/oracle.tar.gz" "${download_url}" || {
+    echo -e "\033[0;31merror\033[0m: exiom-oracle download failed." >&2
+    rm -rf "${tmp_dir}"; return 1
+  }
+
+  # Verify against the release SHA256SUMS, which lists each tarball by name.
+  # A missing or non-matching checksum is a HARD failure: we never install an
+  # unverified sidecar binary.
+  echo -e "  Verifying SHA256..." >&2
+  local sums expected actual
+  sums="$(wget --quiet -O - "${sums_url}" 2>/dev/null || true)"
+  expected="$(printf '%s\n' "${sums}" | grep -F "${download_url##*/}" | awk '{print $1}' | head -1)"
+  if [[ -z "${expected}" ]]; then
+    echo -e "\033[0;31merror\033[0m: no SHA256SUMS entry for ${download_url##*/} — refusing to install an unverified binary." >&2
+    rm -rf "${tmp_dir}"; return 1
+  fi
+  actual="$(sha256sum "${tmp_dir}/oracle.tar.gz" | awk '{print $1}')"
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo -e "\033[0;31merror\033[0m: exiom-oracle SHA256 mismatch — refusing to install." >&2
+    echo -e "  expected ${expected}" >&2
+    echo -e "  got      ${actual}" >&2
+    rm -rf "${tmp_dir}"; return 1
+  fi
+  echo -e "  \033[1;32mSHA256 OK\033[0m  (${actual:0:16}...)" >&2
+
+  tar -xzf "${tmp_dir}/oracle.tar.gz" -C "${tmp_dir}" || {
+    echo -e "\033[0;31merror\033[0m: could not extract the exiom-oracle archive." >&2
+    rm -rf "${tmp_dir}"; return 1
+  }
+  rm -f "${tmp_dir}/oracle.tar.gz"
+  local bin_path
+  bin_path="$(find "${tmp_dir}" -name exiom-oracle -type f | head -1)"
+  if [[ -z "${bin_path}" ]]; then
+    echo -e "\033[0;31merror\033[0m: exiom-oracle binary not found inside the archive." >&2
+    rm -rf "${tmp_dir}"; return 1
+  fi
+  chmod +x "${bin_path}"
+  echo "${bin_path}"
+}
+
 prompt_one_passwd_file() {
   if [[ -f "${script_basedir}/.onepasswd" ]]; then
     echo -e "\n\033[1mShared password file detected — all new users will use the existing password.\033[0m"

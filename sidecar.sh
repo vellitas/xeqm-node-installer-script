@@ -13,7 +13,10 @@ script_basedir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${script_basedir}/common.sh"
 
 PLATFORM_URL="${EXIOM_PLATFORM_URL:-https://api.exiom.network}"     # gate/chain/mask config
-DASHBOARD_URL="${EXIOM_DASHBOARD_URL:-https://missoula.xeqmlabs.com}" # the exiom-oracle binary
+# The exiom-oracle binary is fetched from its GitHub release by
+# download_oracle_binary (common.sh). GitHub is the source of truth; the binary
+# is NOT pulled from the dashboard. Pin or stage a build with --oracle-version /
+# --oracle-url (or EXIOM_ORACLE_VERSION / EXIOM_ORACLE_ASSET_URL).
 CONFDIR=/etc/exiom-oracle
 BIN=/usr/local/bin/exiom-oracle
 USER=exiom-oracle
@@ -21,9 +24,10 @@ UNIT=/etc/systemd/system/exiom-oracle@.service
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --platform-url)  PLATFORM_URL="$2"; shift 2 ;;
-    --dashboard-url) DASHBOARD_URL="$2"; shift 2 ;;
-    -h|--help) echo "usage: sidecar.sh [--platform-url URL] [--dashboard-url URL]"; exit 0 ;;
+    --platform-url)    PLATFORM_URL="$2"; shift 2 ;;
+    --oracle-version)  export EXIOM_ORACLE_VERSION="$2"; shift 2 ;;
+    --oracle-url)      export EXIOM_ORACLE_ASSET_URL="$2"; shift 2 ;;
+    -h|--help) echo "usage: sidecar.sh [--platform-url URL] [--oracle-version TAG] [--oracle-url ASSET_URL]"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -31,6 +35,7 @@ done
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 required" >&2; exit 1; }
 command -v curl    >/dev/null || { echo "curl required" >&2; exit 1; }
+command -v wget    >/dev/null || { echo "wget required (used to fetch the exiom-oracle release)" >&2; exit 1; }
 ARCH="$(uname -m)"
 
 # This installer configures the sidecar on the Linux host that runs the service
@@ -64,15 +69,10 @@ MASK_PUB="$(printf '%s' "$publisher" | jget pinned_pubkey)"
 
 # ── 2. ensure binary + user + unit template ────────────────────────────────────
 if [ ! -x "$BIN" ]; then
-  echo "Fetching exiom-oracle (${ARCH}) from ${DASHBOARD_URL} ..."
-  tmp="$(mktemp)"
-  curl -fsS --max-time 60 "${DASHBOARD_URL}/bin/${ARCH}/exiom-oracle" -o "$tmp" \
-    || { echo "no exiom-oracle binary for ${ARCH} on ${DASHBOARD_URL}" >&2; rm -f "$tmp"; exit 1; }
-  want="$(curl -fsS --max-time 20 "${DASHBOARD_URL}/bin/${ARCH}/exiom-oracle.sha256" | tr -d ' \n')"
-  got="$(sha256sum "$tmp" | cut -d' ' -f1)"
-  [ "$want" = "$got" ] || { echo "checksum mismatch: got $got want $want" >&2; rm -f "$tmp"; exit 1; }
-  install -m 0755 "$tmp" "$BIN"; rm -f "$tmp"
-  echo "installed $BIN"
+  src="$(download_oracle_binary)" || { echo "could not obtain the exiom-oracle binary from GitHub" >&2; exit 1; }
+  install -m 0755 "$src" "$BIN"
+  rm -rf "$(dirname "$src")"
+  echo "installed $BIN ($("$BIN" --version 2>/dev/null | head -1 || basename "$BIN"))"
 fi
 id "$USER" >/dev/null 2>&1 || { useradd --system --no-create-home --shell /usr/sbin/nologin "$USER"; echo "created user $USER"; }
 install -d -m 0750 -o root -g "$USER" "$CONFDIR"
