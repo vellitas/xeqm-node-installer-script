@@ -195,13 +195,13 @@ for port in $selected; do
   cfg="$CONFDIR/$name.toml"; key="$CONFDIR/$name.key.enc"; env="$CONFDIR/$name.env"
   echo "• ${name} (admin port ${port})"
   pass="$(head -c 30 /dev/urandom | base64 | tr -d '\n')"
-  # ARC_ORACLE_PASSPHRASE is the env var the compiled sidecar binary reads; it is
-  # part of the binary's interface, not a cosmetic name. Do NOT rename it to
-  # EXIOM_* until the binary itself is rebuilt (migrate.sh likewise preserves it
-  # in every host's .env).
-  printf 'ARC_ORACLE_PASSPHRASE=%s\n' "$pass" > "$env"; chmod 600 "$env"; chown root:root "$env"
+  # EXIOM_ORACLE_PASSPHRASE is the env var the sidecar binary reads (it also
+  # accepts EXIOM_ORACLE_PASSPHRASE_FILE). It is part of the binary's interface.
+  printf 'EXIOM_ORACLE_PASSPHRASE=%s\n' "$pass" > "$env"; chmod 600 "$env"; chown root:root "$env"
   if [ ! -f "$key" ]; then
-    ARC_ORACLE_PASSPHRASE="$pass" "$BIN" --init --config "$cfg" >/dev/null 2>&1 || true
+    if ! EXIOM_ORACLE_PASSPHRASE="$pass" "$BIN" --init --config "$cfg" >"/tmp/exiom-init-$name.log" 2>&1; then
+      echo "    could not initialise key for ${name} (see /tmp/exiom-init-$name.log)"
+    fi
   fi
   cat > "$cfg" <<CFG
 [identity]
@@ -228,7 +228,7 @@ pubkey = "$MASK_PUB"
 CFG
   chown root:"$USER" "$cfg" "$key" 2>/dev/null || true
   chmod 640 "$cfg" "$key" 2>/dev/null || true
-  if ARC_ORACLE_PASSPHRASE="$pass" "$BIN" --enroll --config "$cfg" >"/tmp/exiom-enroll-$name.log" 2>&1; then
+  if EXIOM_ORACLE_PASSPHRASE="$pass" "$BIN" --enroll --config "$cfg" >"/tmp/exiom-enroll-$name.log" 2>&1; then
     chown root:"$USER" "$cfg"; chmod 640 "$cfg"
     systemctl enable --now "exiom-oracle@$name" >/dev/null 2>&1 || echo "    could not enable exiom-oracle@$name (continuing)"
     echo "    ✓ enrolled and started (exiom-oracle@$name)"

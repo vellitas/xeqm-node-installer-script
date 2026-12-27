@@ -35,7 +35,11 @@ fi
 is_mainnet() { [ "$(grep -oE 'chain_id[[:space:]]*=[[:space:]]*[0-9]+' "$1" 2>/dev/null | grep -oE '[0-9]+' | head -1)" = "$MAINNET_CHAIN" ]; }
 
 ensure_common() {
-  [ -x "$NEW_BIN" ] || install -m 0755 "$OLD_BIN" "$NEW_BIN"
+  # The EXIOM binary reads EXIOM_ORACLE_PASSPHRASE; the old arc-oracle binary read
+  # ARC_ORACLE_PASSPHRASE. The name change and the env-var change are the same
+  # change, so migrating to the EXIOM name requires the EXIOM binary. Never fall
+  # back to running the old binary under the new name.
+  [ -x "$NEW_BIN" ] || { echo "install the exiom-oracle binary first (run the installer or unpack the release tarball), then re-run" >&2; exit 1; }
   id "$NEW_USER" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$NEW_USER"
   install -d -m 0750 -o root -g "$NEW_USER" "$NEW_DIR"
 }
@@ -43,6 +47,8 @@ move_cfg() {  # $1 = config basename
   local b="$1"
   for ext in toml key.enc env; do [ -f "$OLD_DIR/$b.$ext" ] && cp -a "$OLD_DIR/$b.$ext" "$NEW_DIR/$b.$ext"; done
   [ -f "$NEW_DIR/$b.toml" ] && sed -i "s#$OLD_DIR#$NEW_DIR#g" "$NEW_DIR/$b.toml"
+  # The EXIOM binary reads EXIOM_ORACLE_PASSPHRASE; rename the old key in place.
+  [ -f "$NEW_DIR/$b.env" ] && sed -i 's/^ARC_ORACLE_PASSPHRASE=/EXIOM_ORACLE_PASSPHRASE=/' "$NEW_DIR/$b.env"
   for ext in toml key.enc; do [ -f "$NEW_DIR/$b.$ext" ] && { chown root:"$NEW_USER" "$NEW_DIR/$b.$ext"; chmod 0640 "$NEW_DIR/$b.$ext"; }; done
 }
 
@@ -55,7 +61,7 @@ if systemctl cat arc-oracle.service >/dev/null 2>&1 && [ -f "$OLD_DIR/config.tom
     echo "migrating arc-oracle.service (config.toml) ..."
     systemctl disable --now arc-oracle.service || true
     move_cfg config
-    [ -f "$OLD_DIR/arc-oracle.env" ] && { cp -a "$OLD_DIR/arc-oracle.env" "$NEW_DIR/exiom-oracle.env"; }
+    [ -f "$OLD_DIR/arc-oracle.env" ] && { cp -a "$OLD_DIR/arc-oracle.env" "$NEW_DIR/exiom-oracle.env"; sed -i 's/^ARC_ORACLE_PASSPHRASE=/EXIOM_ORACLE_PASSPHRASE=/' "$NEW_DIR/exiom-oracle.env"; }
     # Preserve the host's hardened unit; just rewrite the identifiers/paths.
     systemctl cat arc-oracle.service | grep -vE '^# /' \
       | sed -e 's#/usr/local/bin/arc-oracle#/usr/local/bin/exiom-oracle#g' \
