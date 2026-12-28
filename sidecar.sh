@@ -123,7 +123,31 @@ snode_rpc() {
 # ── 3. discover service nodes without a sidecar ────────────────────────────────
 existing_ports="$(grep -hoE 'rpc_url[[:space:]]*=[[:space:]]*"http://127\.0\.0\.1:[0-9]+"' "$CONFDIR"/*.toml 2>/dev/null | grep -oE ':[0-9]+"' | grep -oE '[0-9]+' | sort -u | tr '\n' ' ' || true)"
 
-declare -a CAND_PORT CAND_NAME CAND_SN
+# probe_and_add_port <port>: if <port> is a live mainnet service-node admin RPC
+# that is not already paired with a sidecar, record it as a candidate. Used by the
+# manual fallback below, for a node whose flags live in a config file so it is not
+# auto-detected from the process command line.
+probe_and_add_port() {
+  local port="$1" nettype sn
+  [ -n "$port" ] || return 1
+  case " $existing_ports " in *" $port "*) return 1 ;; esac   # already has a sidecar
+  nettype="$(snode_rpc "$port" get_info | python3 -c 'import sys,json
+try:
+  r=json.load(sys.stdin)["result"]; print(r.get("nettype") or ("mainnet" if r.get("mainnet") else "?"))
+except Exception: print("?")' 2>/dev/null || echo "?")"
+  case "$nettype" in
+    mainnet) : ;;
+    testnet|stagenet|fakechain|devnet) return 1 ;;
+    *) echo "  note: node on admin port $port was slow to answer; make sure it is your mainnet node." >&2 ;;
+  esac
+  sn="$(snode_rpc "$port" get_service_keys | python3 -c 'import sys,json
+try: print(json.load(sys.stdin)["result"]["service_node_pubkey"][:12])
+except Exception: print("unknown")' 2>/dev/null || echo unknown)"
+  CAND_PORT+=("$port"); CAND_NAME+=("snode-$port"); CAND_SN+=("$sn")
+  return 0
+}
+
+declare -a CAND_PORT=() CAND_NAME=() CAND_SN=()
 while read -r _pid cmd; do
   [ -z "${cmd:-}" ] && continue
   port="$(printf '%s' "$cmd" | grep -oE 'rpc-admin[= ]127\.0\.0\.1:[0-9]+' | grep -oE '[0-9]+$' | head -1 || true)"
@@ -151,9 +175,31 @@ except Exception: print("unknown")' 2>/dev/null || echo unknown)"
   CAND_PORT+=("$port"); CAND_NAME+=("$name"); CAND_SN+=("$sn")
 done < <(pgrep -af 'xeqm-d' | grep -- '--service-node' | grep -vE -- '--testnet|--stagenet' || true)
 
-if [ "${#CAND_PORT[@]}" -eq 0 ]; then
-  echo "No service nodes without a sidecar were found on this host."
-  echo "(If you expected some, check they are running with --service-node.)"
+# nounset-safe empty check: on some bash versions `${#arr[@]}` on an empty, never-
+# assigned array errors under `set -u` ("unbound variable"), so test set-ness with
+# ${arr[*]+x} first — it expands to "x" only when the array has at least one element.
+if [ -z "${CAND_PORT[*]+x}" ]; then
+  echo "No service nodes were auto-detected on this host."
+  echo "Auto-detection looks for a running 'xeqm-d --service-node' with its admin RPC"
+  echo "on the command line. If your node reads those from a config file it will not be"
+  echo "auto-detected, but you can point the sidecar at its admin RPC port directly."
+  echo
+  printf 'Enter your node admin RPC port(s), space-separated (Enter to exit): '
+  read -r manual_ports || manual_ports=""
+  for p in ${manual_ports:-}; do
+    case "$p" in
+      ''|*[!0-9]*) echo "  skipping '$p' (not a port number)"; continue ;;
+    esac
+    if probe_and_add_port "$p"; then
+      echo "  added service node on admin port $p"
+    else
+      echo "  could not use port $p (no mainnet node answering there, or it already has a sidecar)"
+    fi
+  done
+fi
+
+if [ -z "${CAND_PORT[*]+x}" ]; then
+  echo "No eligible service node to set up. Nothing changed."
   exit 0
 fi
 
