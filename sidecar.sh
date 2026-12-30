@@ -240,14 +240,30 @@ for port in $selected; do
   name="$(name_for_port "$port")"
   cfg="$CONFDIR/$name.toml"; key="$CONFDIR/$name.key.enc"; env="$CONFDIR/$name.env"
   echo "• ${name} (admin port ${port})"
-  pass="$(head -c 30 /dev/urandom | base64 | tr -d '\n')"
-  # EXIOM_ORACLE_PASSPHRASE is the env var the sidecar binary reads (it also
-  # accepts EXIOM_ORACLE_PASSPHRASE_FILE). It is part of the binary's interface.
-  printf 'EXIOM_ORACLE_PASSPHRASE=%s\n' "$pass" > "$env"; chmod 600 "$env"; chown root:root "$env"
+  # EXIOM_ORACLE_PASSPHRASE is the env var the sidecar binary reads (it also accepts
+  # EXIOM_ORACLE_PASSPHRASE_FILE). KEEP the passphrase that sealed an existing key — minting
+  # a fresh one on a re-run would leave the key undecryptable and silently brick the node.
+  # Only generate (and --init a key) for a genuinely new node.
+  pass=""
+  if [ -f "$key" ] && [ -f "$env" ]; then
+    pass="$(sed -n 's/^EXIOM_ORACLE_PASSPHRASE=//p' "$env" | head -n1)"
+  fi
+  if [ -z "$pass" ]; then
+    pass="$(head -c 30 /dev/urandom | base64 | tr -d '\n')"
+    printf 'EXIOM_ORACLE_PASSPHRASE=%s\n' "$pass" > "$env"; chmod 600 "$env"; chown root:root "$env"
+  fi
   if [ ! -f "$key" ]; then
     if ! EXIOM_ORACLE_PASSPHRASE="$pass" "$BIN" --init --config "$cfg" >"/tmp/exiom-init-$name.log" 2>&1; then
       echo "    could not initialise key for ${name} (see /tmp/exiom-init-$name.log)"
     fi
+  fi
+  # Already enrolled (the config carries a [platform] token)? Leave the config, key and token
+  # untouched and just make sure the service is up. This makes re-running the installer safe
+  # and the sanctioned way to RETRY a failed enrollment — nobody ever hand-runs the enroll.
+  if [ -f "$cfg" ] && grep -qE '^[[:space:]]*token[[:space:]]*=' "$cfg"; then
+    systemctl enable --now "exiom-oracle@$name" >/dev/null 2>&1 || echo "    could not enable exiom-oracle@$name (continuing)"
+    echo "    ✓ already enrolled — service ensured running (exiom-oracle@$name)"
+    continue
   fi
   cat > "$cfg" <<CFG
 [identity]
@@ -280,7 +296,11 @@ CFG
     echo "    ✓ enrolled and started (exiom-oracle@$name)"
   else
     echo "    ✗ enrollment failed — see /tmp/exiom-enroll-$name.log"
-    echo "      (the node must be registered, funded, and NTP-synced)"
+    echo "      Usually the node isn't registered, funded and NTP-synced yet. Fix that, then"
+    echo "      simply RE-RUN this installer — it retries only what isn't done and won't touch"
+    echo "      an already-enrolled node. Do NOT run a bare 'exiom-oracle --enroll': with no"
+    echo "      --config it reads the default ${CONFDIR}/config.toml (not this node's file)"
+    echo "      and fails with a confusing 'cannot read config' permission error."
   fi
 done
 
